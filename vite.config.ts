@@ -12,10 +12,16 @@ export default defineConfig({
   fmt: {
     // Server snapshots stay byte-identical; generated code is owned by its generator.
     // Traits owns the format of its Markdown files and skill links under .agents/.
-    ignorePatterns: [".agents/**", "docs/research/**", "schema/**", "src/generated/**"],
+    ignorePatterns: [
+      ".agents/**",
+      "docs/research/**",
+      "schema/**",
+      "src/generated/**",
+      "pi/generated/**",
+    ],
   },
   lint: {
-    ignorePatterns: [".agents/**", "src/generated/**"],
+    ignorePatterns: [".agents/**", "src/generated/**", "pi/generated/**"],
     jsPlugins: [{ name: "vite-plus", specifier: "vite-plus/oxlint-plugin" }],
     rules: {
       "typescript/consistent-type-assertions": ["error", { assertionStyle: "never" }],

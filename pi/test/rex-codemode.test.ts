@@ -29,12 +29,13 @@ import {
 import {
   registerRexCodemodeTools,
   rexHereFromEnv,
+  type LazyRexToolRuntime,
   rexToolNamespace,
   shouldRegisterRexTools,
   type RexCodemodeTool,
 } from "../index.ts";
 import { rexToolExclusions, rexToolOperations } from "../rex-tool-operations.ts";
-import { RexToolError, type RexToolRuntime } from "../rex-tool-runtime.ts";
+import { RexToolError } from "../rex-tool-runtime.ts";
 import { encodeRexToolResult } from "../rex-tool-schemas.ts";
 import { REX_SEARCH_DEFAULT_LIMIT, REX_SEARCH_TOOL_NAME } from "../rex-tool-search.ts";
 
@@ -221,7 +222,7 @@ interface Registered {
   readonly tools: ReadonlyMap<string, RexCodemodeTool>;
   readonly registered: ReadonlyArray<ToolDefinition<TSchema, undefined>>;
   readonly shutdown: Array<() => unknown>;
-  readonly runtime: RexToolRuntime;
+  readonly runtime: LazyRexToolRuntime;
 }
 
 function register(socketPath: string): Registered {
@@ -308,7 +309,9 @@ describe("rex codemode tools", () => {
   });
 
   test("every SDK operation has a tool or a stated exclusion", async () => {
-    const exit = await tools.runtime.run(
+    const exit = await (
+      await tools.runtime.get()
+    ).run(
       Effect.gen(function* () {
         return yield* RexSdk;
       }),

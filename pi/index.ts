@@ -13,27 +13,18 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import type { Layer } from "effect";
 import type { TSchema } from "typebox";
-import { rexSdkLayerFromOptions, type RexSdk } from "../src/index.ts";
-import { rexToolOperations, type RexToolOperation } from "./rex-tool-operations.ts";
-import {
-  makeRexToolProgram,
-  RexToolError,
-  RexToolRuntime,
-  toRexToolResult,
-} from "./rex-tool-runtime.ts";
-import {
-  rexToolOutputJsonSchema,
-  rexToolParametersJsonSchema,
-  rexToolVoidOutputJsonSchema,
-} from "./rex-tool-schemas.ts";
+// Startup imports stay light: no SDK, no Effect, no wire schemas. `test/rex-tool-manifest.test.ts`
+// enforces it; everything that needs the SDK is in ./rex-tool-execution.ts, loaded on first call.
+import type { RexSdk } from "../src/index.ts";
+import { rexToolManifest } from "./generated/rex-tool-manifest.ts";
+import type { RexToolManifestEntry } from "./rex-tool-manifest.ts";
+import type { RexToolRuntime } from "./rex-tool-runtime.ts";
 import {
   rexToolInstructions,
   runRexSearch,
   toRexSearchToolDefinition,
   type RexSearchHere,
 } from "./rex-tool-search.ts";
-
-const EXTENSION_VERSION = "0.1.0";
 
 export const rexToolNamespace: ToolNamespace = {
   name: "rex",
@@ -47,44 +38,58 @@ export interface RexCodemodeTool {
   readonly call: (params: unknown, signal?: AbortSignal) => Promise<AgentToolResult<undefined>>;
 }
 
-function paramsObject(params: unknown): { readonly [key: string]: unknown } {
-  return typeof params === "object" && params !== null ? { ...params } : {};
+const loadRexToolExecution = () => import("./rex-tool-execution.ts");
+
+/**
+ * The SDK runtime the Rex tools share. The SDK and the runtime load on the first `get()`, which
+ * the first operation call makes; `dispose()` before that loads nothing.
+ */
+export class LazyRexToolRuntime {
+  #runtime: Promise<RexToolRuntime> | undefined;
+  readonly #makeLayer: (() => Layer.Layer<RexSdk, unknown>) | undefined;
+
+  constructor(makeLayer?: () => Layer.Layer<RexSdk, unknown>) {
+    this.#makeLayer = makeLayer;
+  }
+
+  get(): Promise<RexToolRuntime> {
+    this.#runtime ??= loadRexToolExecution().then(
+      (execution) => new execution.RexToolRuntime(this.#makeLayer ?? execution.defaultRexSdkLayer),
+      (error: unknown) => {
+        // A failed import is not cached: the next call tries again.
+        this.#runtime = undefined;
+        throw error;
+      },
+    );
+    return this.#runtime;
+  }
+
+  async dispose(): Promise<void> {
+    const runtime = await this.#runtime?.catch(() => undefined);
+    await runtime?.dispose();
+  }
 }
 
-/** Builds the pi tool for one Rex operation. */
+/** Builds the pi tool for one Rex operation from its manifest entry. */
 export function toRexCodemodeTool(
-  operation: RexToolOperation,
-  runtime: RexToolRuntime,
+  entry: RexToolManifestEntry,
+  runtime: LazyRexToolRuntime,
 ): RexCodemodeTool {
   const call = async (params: unknown, signal?: AbortSignal) => {
-    const exit = await runtime.run(
-      makeRexToolProgram(operation, paramsObject(params), runtime.marks),
-      signal,
-    );
-    try {
-      return toRexToolResult(exit);
-    } catch (error) {
-      // A configuration failure is cached by the runtime's Layer; rebuild it on the next call.
-      if (error instanceof RexToolError && error.tag === "RexConfigurationError") {
-        await runtime.dispose();
-      }
-      throw error;
-    }
+    const [execution, loaded] = await Promise.all([loadRexToolExecution(), runtime.get()]);
+    return execution.callRexToolOperation(loaded, entry.name, params, signal);
   };
   return {
     call,
     definition: {
-      name: `rex_${operation.name}`,
-      label: `rex ${operation.name.replaceAll("_", ".")}`,
-      description: operation.description,
-      parameters: rexToolParametersJsonSchema({ fields: operation.fields, input: operation.input }),
-      outputSchema:
-        operation.output === "void"
-          ? rexToolVoidOutputJsonSchema
-          : rexToolOutputJsonSchema(operation.output),
+      name: `rex_${entry.name}`,
+      label: `rex ${entry.name.replaceAll("_", ".")}`,
+      description: entry.description,
+      parameters: entry.parameters,
+      outputSchema: entry.outputSchema,
       exposure: "deferred",
       namespace: rexToolNamespace,
-      annotations: operation.annotations,
+      annotations: entry.annotations,
       execute: (_toolCallId, params, signal) => call(params, signal),
     },
   };
@@ -113,8 +118,8 @@ export interface RexToolRegistrar {
 }
 
 /**
- * Registers `rex_search` and every Rex operation tool. The SDK runtime is built on the first call
- * and disposed with the session.
+ * Registers `rex_search` and every Rex operation tool from the generated manifest. The SDK loads
+ * and its runtime is built on the first operation call; the runtime is disposed with the session.
  */
 export function registerRexCodemodeTools(
   pi: RexToolRegistrar,
@@ -122,17 +127,14 @@ export function registerRexCodemodeTools(
     readonly makeLayer?: () => Layer.Layer<RexSdk, unknown>;
     readonly here?: RexSearchHere;
   } = {},
-): { readonly runtime: RexToolRuntime; readonly tools: ReadonlyMap<string, RexCodemodeTool> } {
-  const makeLayer =
-    options.makeLayer ??
-    (() =>
-      rexSdkLayerFromOptions({
-        client: { kind: "agent", name: "pi-rex-codemode", version: EXTENSION_VERSION },
-      }));
-  const runtime = new RexToolRuntime(makeLayer);
+): {
+  readonly runtime: LazyRexToolRuntime;
+  readonly tools: ReadonlyMap<string, RexCodemodeTool>;
+} {
+  const runtime = new LazyRexToolRuntime(options.makeLayer);
   const here = options.here ?? rexHereFromEnv(process.env);
   const searchDefinition = {
-    ...toRexSearchToolDefinition(rexToolOperations, here),
+    ...toRexSearchToolDefinition(rexToolManifest, here),
     namespace: rexToolNamespace,
   };
   const tools = new Map<string, RexCodemodeTool>([
@@ -140,12 +142,12 @@ export function registerRexCodemodeTools(
       searchDefinition.name,
       {
         definition: searchDefinition,
-        call: async (params) => runRexSearch(rexToolOperations, params, here),
+        call: async (params) => runRexSearch(rexToolManifest, params, here),
       },
     ],
   ]);
-  for (const operation of rexToolOperations) {
-    const tool = toRexCodemodeTool(operation, runtime);
+  for (const entry of rexToolManifest) {
+    const tool = toRexCodemodeTool(entry, runtime);
     tools.set(tool.definition.name, tool);
   }
   for (const tool of tools.values()) pi.registerTool(tool.definition);

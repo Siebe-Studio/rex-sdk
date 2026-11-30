@@ -5,7 +5,10 @@
  */
 import type { AgentToolResult, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { TSchema } from "typebox";
-import type { RexToolOperation } from "./rex-tool-operations.ts";
+import type { RexToolManifestEntry } from "./rex-tool-manifest.ts";
+
+/** What search reads of a tool; operations and generated manifest entries both have it. */
+export type RexSearchableTool = Pick<RexToolManifestEntry, "name" | "description" | "annotations">;
 
 export const REX_SEARCH_TOOL_NAME = "rex_search";
 
@@ -68,7 +71,7 @@ export interface RexSearchInput {
 export const REX_SEARCH_DEFAULT_LIMIT = 8;
 
 /** SDK namespace of an operation: the first segment of its name, such as `terminals`. */
-function namespaceOf(operation: RexToolOperation): string {
+function namespaceOf(operation: RexSearchableTool): string {
   return operation.name.split("_")[0] ?? operation.name;
 }
 
@@ -81,7 +84,7 @@ function searchWordsOf(text: string): string[] {
     .filter((word) => word.length > 0);
 }
 
-function toSearchHit(operation: RexToolOperation): RexSearchHit {
+function toSearchHit(operation: RexSearchableTool): RexSearchHit {
   return {
     name: `rex_${operation.name}`,
     description: operation.description,
@@ -95,7 +98,7 @@ function toSearchHit(operation: RexToolOperation): RexSearchHit {
  * query, a namespace lists its tools in table order; without either, returns the table of contents.
  */
 export function searchRexTools(
-  operations: readonly RexToolOperation[],
+  operations: readonly RexSearchableTool[],
   input: RexSearchInput = {},
   here: RexSearchHere = { sessionId: null, blockId: null },
 ): RexSearchResult {
@@ -217,7 +220,7 @@ function readSearchInput(params: unknown): RexSearchInput {
 
 /** Runs one `rex_search` call: the result as text and as `structuredContent`. */
 export function runRexSearch(
-  operations: readonly RexToolOperation[],
+  operations: readonly RexSearchableTool[],
   params: unknown,
   here: RexSearchHere,
 ): AgentToolResult<undefined> {
@@ -232,7 +235,7 @@ export function runRexSearch(
 
 /** The listed entry point: searches the deferred Rex tools without touching the Rex server. */
 export function toRexSearchToolDefinition(
-  operations: readonly RexToolOperation[],
+  operations: readonly RexSearchableTool[],
   here: RexSearchHere,
 ): Omit<ToolDefinition<TSchema, undefined>, "namespace"> {
   return {

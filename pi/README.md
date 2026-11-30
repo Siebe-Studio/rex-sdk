@@ -72,9 +72,18 @@ SDK and needs no build step. Parameter and result schemas come from the SDK's Ef
 generated `rexWireMethods` and `rexBlockMethods` codecs for documented methods, and the SDK's own
 types (`RexLayoutNode`, `RexOutputMatch`, …) for composed operations.
 
+pi's startup never loads the SDK: `index.ts` registers the tools from
+`generated/rex-tool-manifest.ts` (names, descriptions, annotations, JSON Schemas) and imports
+`rex-tool-execution.ts`, with the SDK, on the first operation call. Building the schemas at load
+added ~200ms to every pi launch. After changing an operation, run `vp run generate`;
+`test/rex-tool-manifest.test.ts` fails on a stale manifest or a startup import of the SDK or Effect.
+
 | File                     | Owns                                                       |
 | ------------------------ | ---------------------------------------------------------- |
 | `index.ts`               | Gating, the `rex` tool namespace, registration             |
+| `generated/`             | The tool manifest pi registers at startup (generated)      |
+| `rex-tool-manifest.ts`   | Builds and renders the manifest from the tool table        |
+| `rex-tool-execution.ts`  | Everything that needs the SDK; loaded on the first call    |
 | `rex-tool-operations.ts` | The tool table and the SDK operations left out             |
 | `rex-tool-schemas.ts`    | Effect Schema → JSON Schema for parameters and results     |
 | `rex-tool-runtime.ts`    | The lazily built SDK runtime, exits → pi tool results      |
